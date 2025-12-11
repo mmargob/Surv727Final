@@ -1,0 +1,402 @@
+---
+title: "Khamenei Speech Analysis"
+format: pdf
+editor: visual
+---
+
+![](khamenei.png){width="600"}
+
+```{r}
+#| include: false
+library(tidyverse)
+library(rvest)
+library(quanteda)
+library(Matrix)
+library(quanteda)
+library(quanteda.textmodels)
+library(caret)
+library(tidytext)
+library(stopwords)
+library(textdata)
+library(seededlda)  
+library(LDAvis)
+library(keyATM)
+library(stringr)
+library(stringi)
+library(topicmodels)
+base_url <- "https://english.khamenei.ir/page/archive.xhtml?ms=0&tp=2&pi="
+
+
+all_links <- data.frame(links = character(), stringsAsFactors = FALSE)
+
+
+num_pages <- 38  
+
+
+for (page_num in 1:num_pages) {
+  
+
+  url <- paste0(base_url, page_num)
+  
+
+  result <- read_html(url)
+  
+
+  links <- result |>
+    html_elements(xpath = '//*[contains(concat( " ", @class, " " ), concat( " ", "clearfix", " " ))]//a') |>
+    html_attr("href")
+  
+
+  abs_links <- xml2::url_absolute(links, url)
+  
+
+  page_links <- data.frame(links = abs_links, stringsAsFactors = FALSE)
+  
+  all_links <- bind_rows(all_links, page_links)
+}
+
+
+khamenei_archive <- all_links |> distinct()
+
+
+khamenei_archive$text <- NA_character_
+khamenei_archive$date <- NA_character_
+khamenei_archive$name <- NA_character_
+
+
+
+
+
+for (i in 1:nrow(khamenei_archive)) {
+  
+
+  kh <- read_html(khamenei_archive$links[i])
+  
+
+  text <- kh |>
+    html_elements(".full-text") |>
+    html_text()
+  
+
+  date <- kh |>
+    html_elements("#item .date") |>
+    html_text()
+  
+
+  name <- kh |>
+    html_elements("#item h2") |>
+    html_text()
+  
+
+  khamenei_archive$text[i] <- text
+  khamenei_archive$date[i] <- date
+  khamenei_archive$name[i] <- name
+  
+
+  
+
+  sleep_time <- runif(1, min = .3, max = 1)
+  Sys.sleep(sleep_time)
+}
+
+khamenei_archive$date <- as.Date(khamenei_archive$date, format = "%B %d, %Y")
+
+
+khamenei_archive$year <- format(khamenei_archive$date, "%Y")
+khamenei_archive <- khamenei_archive |>
+  mutate(year = as.integer(year)) |>
+  filter(year >= 2000)
+
+
+khamenei_archive$text <- khamenei_archive$text |>
+  str_replace_all("\u201C|\u201D", '"') |>
+  str_replace_all("\u2019|\u2018", "'")
+
+
+khamenei_corpus <- with(
+  khamenei_archive,
+  corpus(
+    text,
+    docvars = data.frame(
+      links = links,
+      name  = name,
+      date  = date,
+      year  = year
+    )
+  )
+)
+
+# Tokenize the speeches
+khamenei_tokens <- tokens(
+  khamenei_corpus,
+  what = "word",          
+  remove_punct = TRUE,    
+  remove_symbols = TRUE,  
+  remove_numbers = TRUE,  
+  remove_url = TRUE,      
+  remove_separators = TRUE,
+  include_docvars = TRUE  
+)
+
+
+khamenei_tokens <- tokens_remove(
+  khamenei_tokens,
+  pattern = "[^\\p{Latin}]+",
+  valuetype = "regex",
+  padding = FALSE
+)
+
+
+khamenei_tokens_clean <- tokens_remove(
+  khamenei_tokens,
+  stopwords("en")
+)
+
+
+khamenei_dfm <- dfm(khamenei_tokens_clean)
+
+
+dtm_khamenei <- convert(khamenei_dfm, to = "topicmodels")
+
+
+lda_model <- LDA(dtm_khamenei, k = 10, control = list(seed = 123))
+
+
+topic_probs <- posterior(lda_model)$topics
+topic_df <- as.data.frame(topic_probs) |>
+  mutate(year = khamenei_archive$year)
+
+topic_yearly <- topic_df |>
+  group_by(year) |>
+    summarise(across(all_of(as.character(1:10)), mean))
+
+
+topic_long <- topic_yearly |>
+  pivot_longer(cols = -year, names_to = "topic", values_to = "probability")
+
+```
+
+Github Repository for this project can found at <https://github.com/mmargob/Surv727Final>
+
+## Introduction
+
+Ayatollah Ali Khamenei, Iran’s Supreme Leader since 1989, is one of the most influential and enduring leaders in the Middle East. As both the head of state and the highest religious authority within the Islamic Republic, Khamenei shapes Iran’s domestic priorities, foreign policy orientation, and ideological direction. His public speeches, delivered to government officials, religious audiences, military organizations, students, and the general public, serve as a central mechanism through which the regime communicates its worldview, responds to crises, and legitimizes its authority. Over more than two decades, these speeches have spanned periods of international isolation, nuclear negotiations, economic sanctions, regional conflicts, and major waves of domestic protest.
+
+In this project, I apply topic modeling techniques to more than a thousand English-translated speeches published on Khamenei’s official website from 2000 to 2025. This dataset spans moments of intense geopolitical pressure, including: escalating U.S.–Iran tensions, the 2015 nuclear deal, wars involving Iranian-backed groups, as well as significant domestic upheavals, such as the 2009 Green Movement, the 2019 fuel protests, the nationwide 2022 demonstrations following the death of Mahsa Amini, Iran-Israel tensions since 2023 and the Iran-Israel War. Through web scraping, text preprocessing, and unsupervised modeling, I aim to uncover how the salience of different themes rises and falls in response to these events.
+
+Specifically, this study investigates the following research question: How have the dominant themes in Khamenei’s public speeches evolved over time, and how do these shifts correspond to major political and social developments in Iran?
+
+<br>
+
+## Methodology
+
+To analyze how Khamenei’s rhetoric has changed over time, I first constructed a corpus of English-translated speeches from the Supreme Leader’s official website, english.khamenei.ir. Using the rvest package in R, I scraped over 1,000 speeches delivered between 2000 and 2025, collecting each speech’s text, title, publication date, and URL. The data were then cleaned to remove duplicates, non-English characters, and formatting inconsistencies. Using quanteda, I tokenized the speeches, removed punctuation, numbers, stopwords, URLs, and non-Latin character strings, and constructed a document–feature matrix that represents each speech by its word frequencies.
+
+I applied a 10-topic Latent Dirichlet Allocation (LDA) model using the topicmodels package to uncover recurring themes across the corpus. For each speech, LDA estimates both the distribution of topics present and the words most strongly associated with each theme. I then linked these topic probabilities to each speech’s publication year, allowing me to visualize how the prominence of different themes—such as foreign policy, economic hardship, revolutionary ideology, and religious messaging—varied across time and major political events.
+
+## Topic Modeling
+
+The topic model generated ten distinct themes across Khamenei’s speeches. Although all topics contribute to the broader rhetorical landscape of the Islamic Republic, three of them (Topics 1, 3, and 8) stand out as especially important for understanding Khamenei’s political communication. These themes illuminate how the Supreme Leader conceptualizes national identity, frames external threats, and discusses domestic governance. The remaining topics, while still meaningful, play more supporting roles by capturing religious instruction, social guidance, and administrative messaging.
+
+Topic 1, which includes terms such as islamic, nation, iranian, basij, forces, world, and nations, reflects a blend of national identity, Islamic statehood, and geopolitical consciousness. This topic captures Khamenei’s effort to situate the Islamic Republic within both a religious and national framework. References to the Basij and forces signal the importance of security institutions in maintaining ideological cohesion and defending the state. The combination of identity-driven vocabulary (“Islamic nation,” “Iranian”) with global terms (“world,” “nations”) suggests that Khamenei frequently presents Iran as simultaneously rooted in Islamic principles and engaged in an active geopolitical struggle. Topic 1 therefore represents the overarching ideological and national narrative through which the regime understands its place in the world and articulates its strategic identity.
+
+Topic 3 centers on words such as people, country, revolution, enemy, youth, and nation. This theme represents the Islamic Republic’s discourse of resistance and revolutionary vigilance. The repeated pairing of “revolution” and “enemy” highlights how Khamenei frames external adversaries and internal challenges as part of an ongoing struggle that began in 1979. The presence of youth reinforces the regime’s long-standing priority of cultivating younger generations as guardians of the revolution. In this topic, political conflict, ideological loyalty, and national identity converge. Topic 3 captures moments when Khamenei emphasizes unity against perceived threats and encourages societal resilience. It reflects the rhetorical strategy through which the Supreme Leader maintains the revolution’s vitality by invoking both historical struggle and contemporary danger.
+
+Topic 8, which features terms such as country, people, issue, officials, important, economic, and well, represents a technocratic and governance-oriented theme. Unlike Topics 1 and 3, which focus on ideological identity and external threats, Topic 8 reflects the more administrative and pragmatic side of Khamenei’s public messaging. Here, the Supreme Leader discusses challenges facing the country, responsibilities of officials, and the importance of addressing economic conditions. This topic aligns with speeches responding to domestic concerns, public dissatisfaction, or bureaucratic inefficiency. Although it lacks the ideological intensity of some other topics, Topic 8 is important because it demonstrates how Khamenei frames governance, responsibility, and national well-being within the broader context of the Islamic Republic’s mission.
+
+The remaining topics illustrate the diversity of Khamenei’s rhetorical roles but are less central to the political dynamics of interest. Topic 2 reflects Islamic governance and religious legitimacy through references to imam, islamic, and must. Topic 4 contains moral and spiritual exhortation, emphasizing ethical behavior and general guidance. Topic 5 captures mixed social and governmental advice, often delivered in broad or non-political contexts. Topic 6 focuses on Quranic references, divine authority, and martyrdom imagery, which are essential to the regime’s religious foundations but not specific to political events. Topic 7 highlights education, universities, scientific progress, and youth development. Topic 9 contains general religious or social instruction. Topic 10 represents Islamic world identity discourse with references to Islam, Allah, and global religious unity.
+
+Taken together, these ten topics reflect the multifaceted nature of Khamenei’s leadership. He speaks as a political authority, religious guide, ideological steward, and national figurehead. However, Topics 1, 3, and 8 provide the clearest insight into how he conceptualizes Iran’s national identity, navigates internal and external threats, and approaches governance challenges. These themes will serve as the foundation for the visualizations and temporal analysis that follow.
+
+**Figure 1.** Top 10 Words for Each Topic
+
+```{r}
+#| echo: false
+beta <- tidy(lda_model, matrix = "beta")
+
+top_terms <- beta |>
+  group_by(topic) |>
+  slice_max(beta, n = 10, with_ties = FALSE) |>
+  ungroup()
+top_terms |> 
+  mutate(
+    topic = factor(topic), 
+    term  = reorder_within(term, beta, topic)  
+  ) |>
+  ggplot(aes(x = term, y = beta)) +
+  geom_col() +
+  coord_flip() +
+  facet_wrap(~ topic, scales = "free_y") +
+  scale_x_reordered() +
+  labs(
+    title = "Top 10 Words in Each Topic",
+    x = "Word",
+    y = "β (Term–Topic Probability)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    plot.title = element_text(face = "bold")
+  )
+
+```
+
+National Identity (Model 1) dominates the early 2000s, peaking between roughly 2002 and 2006. This period coincides with the U.S. invasion of Afghanistan (2001) and Iraq (2003), which placed American forces on both of Iran’s borders and dramatically altered the regional security environment. Khamenei’s heightened focus on national and Islamic identity in these years can be read as a response to the perceived encirclement of Iran by the United States and the broader “War on Terror” discourse, in which Iran was often framed as part of an “axis of evil.” One reason I believe that this trend does not increase post increase in Iran-Israel tensions is that the Islamic Republic has seen much more scrutiny and unpopularity in recent years (especially post 2022), and the emphasis on Islamic Identity is less prevalent compared to a time when there was more faith in Iran's government.
+
+In contrast, the Global Identity (Model 3) topic starts from a low baseline but rises steadily from the late 2000s onward. This growth aligns with Iran’s transformation from a state worried about survival to a state claiming a leading role in an anti-Western, anti-Israeli “resistance axis.” The late 2000s saw Iran’s deepening support for Hezbollah, confrontation with Israel during the 2006 Lebanon War, and escalating tensions over its nuclear program. Khamenei’s speeches in this phase increasingly frame Iran not just as an isolated nation under pressure, but as a central node in a broader ideological struggle against Western hegemony.
+
+From 2023 onward, the Global Identity topic is especially important in the context of the October 7 Hamas attack on Israel and the subsequent Gaza war, which sharply heightened tensions between Iran and Israel and brought the region closer to direct confrontation. Khamenei’s post-October 7 speeches repeatedly emphasize solidarity with Palestinian armed groups, denounce Israel and the United States, and portray the conflict as a historic test for the Islamic world. The continuation or uptick of the Global Identity line in the early 2020s is consistent with this rhetoric: Iran presents itself as the vanguard of a global Islamic and anti-imperialist struggle, with Palestine at its symbolic center and Israel cast as a central enemy, especially post Iran-Israel War in the summer of 2025.
+
+The Domestic Issues (Model 8) topic remains relatively minor in the early 2000s but grows in importance from the mid-2010s onward, with visible peaks around the late 2010s and early 2020s. This pattern aligns with the intensification of Iran’s economic and social crises, particularly after the reimposition of sweeping U.S. sanctions, currency collapse, inflation, and repeated protest movements. In the post-2015 period, Iran experiences the hope and subsequent disappointment associated with the JCPOA, followed by a “maximum pressure” sanctions campaign and major episodes of unrest such as the 2017–2018 protests, the 2019 fuel price protests, and the 2022 uprising after the death of Mahsa Amini. As economic hardship deepens and public frustration grows, Khamenei devotes more attention to themes captured by this topic: the responsibilities of officials, the importance of solving economic problems, and the need for internal discipline and reform within the system. Domestic Issues rhetoric thus reflects the regime’s struggle to maintain legitimacy under mounting socio-economic strain and repeated challenges from below.
+
+**Figure 2.** Topics 1, 2 & 3 Graphed Over Time
+
+```{r}
+#| echo: false
+topics_keep <- c("1", "3", "8")
+
+plot_data <- topic_long |>
+  filter(topic %in% topics_keep) |>
+  mutate(
+    topic = factor(
+      topic,
+      levels = c("1", "3", "8"),
+      labels = c(
+        "National Identity",
+        "Global Identity",
+        "Domestic Issues"
+      )
+    )
+  )
+ggplot(plot_data, aes(x = year, y = probability, color = topic, group = topic)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) + scale_x_continuous(
+    breaks = seq(2000, 2025, by = 5),
+    limits = c(2000, 2025))+
+  labs(
+    title = "Selected Topics in Khamenei's Speeches Over Time",
+    x = "Year",
+    y = "Average topic probability",
+    color = "Topic"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+## Word Counts
+
+To complement the topic modeling results, I examined the frequency of several politically and ideologically salient terms in Khamenei’s speeches. These keywords, America, Israel, nuclear, science, economy, imam, election, enemy and quran, reflect core dimensions of the Islamic Republic’s political identity, foreign relations, and ideological framework.
+
+What we find is that many phrases that are associated with domestic issues, such as science and eleciton go through phases where they increase in usage but then decrease. It is expected to see election rise in years such as 2005 and 2009, in which elections were controversial, and decline in years like 2021, where turnout was abysmally low for Iranian standards (turnout dropped from 73% in 2017 to 48% in 2021). However, it is interesting to see science correlate with election years, it is known that Khamenei prefers more conservative candidates, emphasis on issues that unify Iranians could be the cause. The economy sharply rising from 2012 to 2018 also is in line with the JCPOA, as the Iranian economy grew significantly during this time, until when the US withdrew in 2018, nuclear also is intuitive, with it peaking in 2015 and rising again in 2025 when the US and Israel attacked Iranian nuclear facilities. As mentioned earlier, the decrease in popularity of the Islamic Republic could be an explanation for why Topic 1 never recovered, and this can be seen with Islamic phrases like Quran and Imam seeing declines in recent years.
+
+What is most interesting to me though is that despite American-Iranian and Israeli-Iranian relations escalalting in recent years, America is most mentioned in 2018, and despite Iran's support for Hamas in the Gaza War and the Iran-Israel War of 2025, mentions of these words do not increase. That lead me to wondering if instead of referring to Israel as Israel, he would call it the "Zionist Regime" and when looking at Figure 4, we see that since 2023, these words have increased in usage. This could possibly highlight an increase in extremism and reflects overall increasing tensions in the Middle East.
+
+**Figure 3.** Key Term Frequencies
+
+```{r}
+#| echo: false
+keywords <- c(
+  "america",
+  "israel",
+  "nuclear",
+  "science",
+  "economy",
+  "imam",
+  "quran",
+  "election",
+  "enemy"
+)
+
+
+khamenei_dfm_year <- dfm_group(
+  khamenei_dfm,
+  groups = docvars(khamenei_dfm, "year")  # make sure "year" docvar exists
+)
+
+
+dfm_year_counts <- dfm_keep(khamenei_dfm_year, pattern = keywords)
+
+counts_mat <- convert(dfm_year_counts, to = "matrix")
+counts_df  <- as.data.frame(counts_mat)
+counts_df$year <- rownames(counts_df)
+
+counts_long <- counts_df |>
+  pivot_longer(
+    cols = -year,
+    names_to = "term",
+    values_to = "count"
+  ) |>
+  mutate(year = as.integer(year))
+
+
+ggplot(counts_long, aes(x = year, y = count)) +
+  geom_line(color = "black") +
+  geom_point(color = "black", size = 1.5) +
+  facet_wrap(~ term, scales = "free_y", ncol = 3) +  # 3x3 grid for 9 words
+  labs(
+    title = "Use of Key Terms in Khamenei's Speeches Over Time",
+    x = "Year",
+    y = "Frequency"
+  ) +
+  scale_x_continuous(breaks = seq(2000, 2025, by = 5)) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    strip.text = element_text(face = "bold")
+  )
+```
+
+**Figure 4.** Key Term Frequencies: Zionist Regime
+
+```{r}
+#| echo: false
+keywords2 <- c("zionist", "regime")
+
+
+dfm_year <- dfm_group(khamenei_dfm, groups = docvars(khamenei_dfm, "year"))
+
+
+dfm_sub <- dfm_keep(dfm_year, pattern = keywords2)
+
+
+mat <- convert(dfm_sub, to = "matrix")
+df <- as.data.frame(mat)
+df$year <- as.integer(rownames(df))
+
+df_long <- df |>
+  pivot_longer(
+    cols = -year,
+    names_to = "term",
+    values_to = "count"
+  )
+
+
+ggplot(df_long, aes(x = year, y = term, fill = count)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "white", high = "black") +
+  labs(
+    title = "Heatmap of Selected Political Terms in Khamenei's Speeches",
+    x = "Year",
+    y = "Term",
+    fill = "Count"
+  ) +
+  scale_x_continuous(breaks = seq(2000, 2025, by = 5)) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.y = element_text(face = "bold")
+  )
+
+
+```
+
+## Conclusion
+
+This project demonstrates how computational text analysis can uncover meaningful patterns in Khamenei’s political rhetoric across two and a half decades of speeches. Topic modeling revealed three broad phases in his messaging: an early emphasis on national identity shaped by the post–9/11 regional environment, a sustained rise in global and anti-Western framing connected to Iran’s expanding regional influence and confrontation with the United States and Israel, and a more recent shift toward domestic concerns as economic pressures and social unrest intensified. The keyword analysis further contextualized these trends, showing how specific terms associated with elections, economics, nuclear issues, and ideological identity fluctuate in response to major political events. Together, these methods provide a clearer picture of how the Supreme Leader communicates legitimacy, mobilizes support, and frames Iran’s place in the world during periods of crisis and transition.
+
+## Limitations
+
+Despite the insights offered by text-based analysis, several limitations should be acknowledged. First, the dataset consists only of English translations, which may alter tone, nuance, or word choice compared to the original Persian speeches. Second, automated topic models simplify complex rhetoric into discrete themes, meaning that some overlap or ambiguity is unavoidable. Third, word-frequency measures cannot fully capture context, such as whether a term is used positively, critically, or metaphorically. Finally, the analysis assumes that available speeches reflect the full scope of Khamenei’s messaging, yet some remarks may not be published, translated, or included in the archive. These limitations suggest that computational findings should be interpreted alongside qualitative and historical knowledge rather than as standalone evidence.
